@@ -1,0 +1,108 @@
+package org.mobilerf
+
+import android.app.Instrumentation
+import android.os.Bundle
+import org.json.JSONObject
+import java.io.File
+import android.net.Uri
+
+class Check:Instrumentation(){
+    private var online=false
+    override fun onCreate(arguments:Bundle?){ online=arguments?.getString("online")=="true"; start() }
+    private fun verifyConnectedCheck(published:String) {
+        lateinit var radio:Radio
+        var previous=true
+        fun report(version:String){
+            val packet=ByteArray(20)
+            packet[0]=83;packet[4]=3;packet[9]=1
+            version.toByteArray().copyInto(packet,11)
+            radio.ready=true
+            radio.chosen="test"
+            radio.receive(packet)
+        }
+        fun waitForCheck(version:String){
+            repeat(200){
+                var done=false
+                runOnMainSync { report(version); done=!radio.checking }
+                if(done)return
+                Thread.sleep(100)
+            }
+            error("固件检查超时")
+        }
+        runOnMainSync {
+            radio=Radio(targetContext.applicationContext as android.app.Application)
+            previous=radio.autoCheck
+            radio.setAutoChecking(true)
+            report("0.4.1")
+        }
+        try{
+            waitForCheck("0.4.1")
+            check(radio.release?.version==published && !radio.ota.active && radio.ota.image==null)
+            runOnMainSync {
+                radio.disconnect()
+                radio.setAutoChecking(false)
+                report(published)
+            }
+            check(!radio.checking && radio.release==null)
+            runOnMainSync { radio.checkFirmware() }
+            waitForCheck(published)
+            check(radio.release==null && radio.checkResult.contains("已是最新"))
+        }finally{
+            runOnMainSync { radio.disconnect(); radio.setAutoChecking(previous) }
+        }
+    }
+    override fun onStart(){
+        val b=Bundle()
+        try {
+            val a=Board("02:00:00:01:AB:CD",-73,true)
+            val b2=Board("02:00:00:02:AB:CD",-42,false)
+            val c=Board("02:00:00:02:AB:CE",-55,true)
+            val devices=listOf(a,b2,c)
+            check(a.name=="MobileRF-ABCD" && a.name==b2.name && a.address!=b2.address)
+            check(rank(devices,null,null)==listOf(b2,c,a))
+            check(rank(devices,a.address,null)==listOf(a,b2,c))
+            check(rank(devices,a.address,c.address)==listOf(c,a,b2))
+            val f=File(targetContext.cacheDir,"redgreen.jsonl")
+            targetContext.assets.open("redgreen.jsonl").use { f.writeBytes(it.readBytes()) }
+            val recording=load(targetContext,Uri.fromFile(f))
+            val marks=recording.frames
+            check(expand(byteArrayOf(68,3,0,-75,10,-1,0,-116,-128)).contentEquals(byteArrayOf(80,3,0,-75,10,0,127,-128,-116,-128)))
+            check(marks.size==286)
+            check(rxCommand(433920000,0,-92).hex()=="52009F060000A4")
+            verifyProtocols(recording.spec,marks)
+            verifyUpgrade(targetContext)
+            if(online){
+                val release=FirmwareRelease.latest()
+                val image=release.download()
+                verifyConnectedCheck(release.version)
+                b.putString("online","PASS ${image.version} ${image.bytes.size} ${image.digest.hex()}")
+            }
+            check(recording.spec.encode(List(4){0xff0000})==marks.last().hex)
+            val capture=Capture(targetContext,433920,"OOK 9.6",-92)
+            try{
+                capture.use {
+                    val raw=ArrayList<Int>()
+                    for((i,m) in marks.withIndex()){
+                        for(j in 0..80) {
+                            val one=j==80 || m.hex[j/4].digitToInt(16) and (8 shr (j%4))!=0
+                            val hi=if(one)280 else 140
+                            val span=if(j==80)((marks.getOrNull(i+1)?.us?:9972940)-m.us-33694).toInt() else 421
+                            raw.add(32768+hi)
+                            raw.add(span-hi)
+                        }
+                    }
+                    raw.chunked(87).forEachIndexed{i,w->
+                        val bytes=byteArrayOf(80,i.toByte(),(i shr 8).toByte(),-65)+
+                            w.flatMap{listOf(it.toByte(),(it shr 8).toByte())}.toByteArray()
+                        it.push(bytes)
+                    }
+                }
+                val replay=load(targetContext,capture.uri)
+                check(replay.frames.map{it.hex}==marks.map{it.hex}){"${replay.frames.size} frames"}
+                check(replay.raw.edges==286L*162 && replay.raw.frames==286 && replay.raw.gaps==0)
+                b.putString("stream","PASS device ranking, matching suffixes, 286 captured JSONL frames, 46332 simulated BLE edges, 286 decoded and reloaded, control commands")
+            }finally {targetContext.contentResolver.delete(capture.uri,null,null)}
+            finish(-1,b)
+        }catch(e:Throwable){b.putString("stream",e.stackTraceToString());finish(0,b)}
+    }
+}

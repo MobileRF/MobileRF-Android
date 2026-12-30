@@ -1,0 +1,20 @@
+.gradle/
+.kotlin/
+local.properties
+**/build/
+.idea/
+
+# Local signing material
+*.key
+*.p12
+*.p8
+*.jks
+*.keystore
+*.mobileprovision
+.DS_Store
+
+# Local workflow and credentials
+/AGENTS.md
+.env
+.env.*
+*.pem

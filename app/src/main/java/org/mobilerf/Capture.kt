@@ -16,12 +16,12 @@ internal data class Mark(val us:Long,val hex:String)
 internal data class CaptureView(val edges:Long=0,val frames:Int=0,val gaps:Int=0,val hex:String="",
     val candidate:String="",val wave:List<Int> = emptyList(),val dbm:Int=-127,val readings:List<String> = emptyList())
 
-internal class Pulses(val spec:Show,profile:String="",val frame:(Mark)->Unit) {
-    private val sensors=Sensors(profile)
-    fun flush(){sensors.accept()}
+internal class Pulses(val spec:Show,profile:String="",rawOnly:Boolean=false,val frame:(Mark)->Unit) {
+    private val sensors=if(rawOnly)null else Sensors(profile)
+    fun flush(){sensors?.accept()}
     private var last=-1
     private var time=0L
-    private val reader=PulseDecoder(spec){m->hex=m.hex;frames++;frame(m)}
+    private val reader=if(rawOnly)null else PulseDecoder(spec){m->hex=m.hex;frames++;frame(m)}
     private val train=ArrayList<Int>()
     private val trace=ArrayDeque<Int>()
     private var edges=0L
@@ -32,14 +32,14 @@ internal class Pulses(val spec:Show,profile:String="",val frame:(Mark)->Unit) {
     private var dbm=-127
 
 
-    fun view()=CaptureView(edges,frames,gaps,hex,hint,trace.toList(),dbm,sensors.readings)
-    fun discontinuity() {flush();last=-1;reader.reset();train.clear();gaps++}
+    fun view()=CaptureView(edges,frames,gaps,hex,hint,trace.toList(),dbm,sensors?.readings.orEmpty())
+    fun discontinuity() {flush();last=-1;reader?.reset();train.clear();gaps++}
     fun block(p:ByteArray,at:Long) {
         require(p.size in 6..65536 && p.size%2==0 && p[0]==80.toByte())
         val seq=p.word(1)
         if(last!=-1 && seq!=((last+1) and 65535)) discontinuity()
         if(last<0)time=maxOf(time,at-(4 until p.size step 2).sumOf {p.word(it) and 32767})
-        sensors.accept(p)
+        sensors?.accept(p)
         last=seq
         dbm=p[3].toInt()
         for(i in 4 until p.size step 2){
@@ -52,7 +52,7 @@ internal class Pulses(val spec:Show,profile:String="",val frame:(Mark)->Unit) {
             trace.addLast(signed)
             if(d>2500 || train.size==512){analyze();train.clear()}
             if(d in 20..2500)train.add(signed)
-            reader.edge(signed,time)
+            reader?.edge(signed,time)
             time+=d
         }
     }
@@ -73,7 +73,7 @@ internal class Pulses(val spec:Show,profile:String="",val frame:(Mark)->Unit) {
             if(man.count{it=='?'}*5<man.length)"\n曼彻斯特  ${man.take(32)}" else ""
     }
 }
-internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show=builtin(ctx)):java.io.Closeable {
+internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show=builtin(ctx),lightState:String?=null,lock:SignalLock?=null):java.io.Closeable {
     val name="MobileRF-"+SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(Date())+".jsonl"
     private val resolver=ctx.contentResolver
     val uri=checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
@@ -83,18 +83,25 @@ internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show
     private val writer=checkNotNull(resolver.openOutputStream(uri,"w")).bufferedWriter()
     private val start=elapsedRealtime()
     private var last=0L
-    val decoder=Pulses(spec,profile){m->
+    val decoder=Pulses(spec,profile,lightState!=null){m->
         writer.appendLine("""{"model":"MobileRF-frame","hex":"${m.hex}","stop_bit":${if(spec.stop)1 else 0},"start_us":${m.us},"last_us":${m.us},"frames":1}""")
         writer.flush()
     }
     init {
-        writer.appendLine("""{"model":"MobileRF-v2","protocol":${spec.doc},"khz":$khz,"profile":"$profile","gate_dbm":$gate,"lost_edges":0}""")
+        val header=JSONObject().put("model","MobileRF-v2").put("khz",khz)
+            .put("profile",profile).put("gate_dbm",gate).put("lost_edges",0)
+        if(lightState==null)header.put("protocol",spec.doc)
+        else header.put("capture","unknown_lightstick").put("light_state",lightState)
+        if(lock!=null)header.put("scan_dbm",lock.dbm)
+        writer.appendLine(header.toString())
         writer.flush()
     }
     var writeFailed=false
     private var dropped=0L
-    fun markLightOff(now:Long){
-        writer.appendLine("""{"model":"MobileRF-observation","event":"light_off","t_ms":${now-start}}""")
+    fun observe(now:Long,event:String,value:String=""){
+        val o=JSONObject().put("model","MobileRF-observation").put("event",event).put("t_ms",now-start)
+        if(value.isNotEmpty())o.put("value",value)
+        writer.appendLine(o.toString())
         writer.flush()
     }
     fun noteLoss(count:Long){
@@ -122,10 +129,12 @@ internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show
 }
 
 internal data class Window(val at:Long,val view:CaptureView)
-internal data class Recording(val frames:List<Mark>,val raw:CaptureView,val config:String,val windows:List<Window>,val loss:Long?,val spec:Show,val frequency:Long,val lightOff:List<Long>)
+internal data class Recording(val frames:List<Mark>,val raw:CaptureView,val config:String,val windows:List<Window>,val loss:Long?,val spec:Show,val frequency:Long,val lightOff:List<Long>,val observations:List<String>,val rawOnly:Boolean)
 internal fun load(ctx:Context,uri:Uri?,override:Show?=null):Recording {
     val windows=ArrayList<Window>()
     val lightOff=ArrayList<Long>()
+    val observations=ArrayList<String>()
+    var rawOnly=false
     var loss:Long?=null
     var step=300L
     var last=-step
@@ -147,12 +156,23 @@ internal fun load(ctx:Context,uri:Uri?,override:Show?=null):Recording {
                 spec=override?:if(o.has("protocol"))Show(o.getJSONObject("protocol").toString()) else legacy
                 frequency=Math.multiplyExact(o.getLong("khz"),1000L)
                 require(receiveBand(frequency)){"录制频率超出接收范围"}
-                config="${spec.name} · ${o.getInt("khz")} kHz · ${o.getString("profile")}"
-                raw=Pulses(spec,o.getString("profile")){if(override!=null && marks.size<500000)marks.add(it)}
+                rawOnly=override==null && o.optString("capture")=="unknown_lightstick"
+                config="${if(rawOnly)"未知协议" else spec.name} · ${o.getInt("khz")} kHz · ${o.getString("profile")}"
+                raw=Pulses(spec,o.getString("profile"),rawOnly){if(override!=null && marks.size<500000)marks.add(it)}
             }
             if(o.optString("model")=="MobileRF-observation" && o.optString("event")=="light_off" && lightOff.size<1000){
                 val ms=o.optLong("t_ms",-1)
                 if(ms in 0L..604800000L)lightOff.add(ms)
+            }
+            if(o.optString("model")=="MobileRF-observation" && observations.size<1000){
+                val ms=o.optLong("t_ms",-1)
+                val value=o.optString("value")
+                val label=when(o.optString("event")){
+                    "color"->if(value in colorChoices)value else null
+                    "nearby"->if(value in neighborChoices)"周围$value" else null
+                    else->null
+                }
+                if(ms in 0L..604800000L && label!=null)observations.add("${ms/1000.0} 秒 · $label")
             }
             if(o.has("lost_edges"))loss=o.getLong("lost_edges")
             if(o.has("p") && o.has("t_ms")){
@@ -167,7 +187,7 @@ internal fun load(ctx:Context,uri:Uri?,override:Show?=null):Recording {
                     }
                 }
             }
-            if(override!=null || o.optString("model") !in listOf("Lightstick-PWM81","MobileRF-frame"))return@forEach
+            if(rawOnly || override!=null || o.optString("model") !in listOf("Lightstick-PWM81","MobileRF-frame"))return@forEach
             val h=o.getString("hex").uppercase()
             val a=o.getLong("start_us")
             val b=o.optLong("last_us",a)
@@ -180,7 +200,7 @@ internal fun load(ctx:Context,uri:Uri?,override:Show?=null):Recording {
         }
     }
     raw.flush()
-    return Recording(marks,raw.view(),config,windows,loss,spec,frequency,lightOff)
+    return Recording(marks,raw.view(),config,windows,loss,spec,frequency,lightOff,observations,rawOnly)
 }
 
 // Compact on the air, fixed-width little endian in archives.

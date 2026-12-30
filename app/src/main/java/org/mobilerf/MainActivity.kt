@@ -274,8 +274,9 @@ class MainActivity:ComponentActivity(){
         TextButton({r.file=null},enabled=!r.busy){Text("返回档案")}
         Text(file.config+" · ${marks.size} 帧"+if(marks.isNotEmpty())" · ${marks.last().us/1000000.0} 秒" else "")
         if(file.lightOff.isNotEmpty())Text("手动标记熄灯 · "+file.lightOff.joinToString("、",limit=12){"${it/1000.0} 秒"})
-        if(file.raw.edges>0)Readings(file.raw)
-        else if(marks.isEmpty())Text("这段录制没有收到信号。")
+        if(file.observations.isNotEmpty())Text("现场标记\n"+file.observations.joinToString("\n",limit=20))
+        if(file.raw.edges>0 && !file.rawOnly)Readings(file.raw)
+        else if(marks.isEmpty() && file.raw.edges==0L)Text("这段录制没有收到信号。")
         if(marks.isNotEmpty()){
             Lamps(spec,if(r.busy)r.replayHex else display)
             if(!r.busy){
@@ -291,7 +292,7 @@ class MainActivity:ComponentActivity(){
                 Button({confirm=true},Modifier.fillMaxWidth(),enabled=r.ready&&clip.isNotEmpty()){Text("射频回放 · ${clip.size} 帧")}
                 TxSettings(r,tune,file.frequency){tune=it}
             }
-        }else if(file.raw.edges>0)Text("没有通过校验的灯控帧。")
+        }else if(file.raw.edges>0 && !file.rawOnly)Text("没有通过校验的灯控帧。")
         if(file.raw.edges>0){
             if(!r.busy){
                 OutlinedButton(reanalyze,enabled=!r.reading){Text(if(r.reading)"重新解码中…" else "用「${r.show.name}」重新解码")}

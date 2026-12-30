@@ -104,6 +104,10 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
         selectedZones=mask
     }
     var guided by mutableStateOf(true)
+    var searching by mutableStateOf(false)
+    var searchError by mutableStateOf("")
+    val scanSupported get()=runCatching{versionCodeOf(ota.running)>=600}.getOrDefault(false)
+    var lightState="unsure"
     var guideReady by mutableStateOf(false)
     var waitLights by mutableStateOf(false)
     var guide by mutableStateOf<Guide?>(null)
@@ -160,6 +164,7 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
         finish(reason)
     }
     private fun finish(s:String){
+        searching=false
         val session=guide
         val dropped=overflow>0
         capture?.let{c->worker.execute{
@@ -319,32 +324,52 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
         ending=true;status="正在停止…";requested=elapsedRealtime()
         if(!pending)sendStop()
     }
-    fun markLightOff(){
+    fun observe(event:String,value:String=""){
         val c=capture?:return
         val session=guide?:return
         if(mode!=1 || ending)return
         val now=elapsedRealtime()
-        session.marks++
+        when(event){
+            "color"->session.color=value
+            "nearby"->session.nearby=value
+            "light_off"->{session.marks++;session.color=""}
+        }
         worker.execute{
-            runCatching{c.markLightOff(now)}.onFailure{
+            runCatching{c.observe(now,event,value)}.onFailure{
                 c.writeFailed=true
                 main.post{if(capture===c)disconnect("保存失败")}
             }
         }
     }
-    fun receiveStart(attempt:Int?=null){
+    fun search(){
+        if(!ready || pending || busy)return
+        if(!scanSupported){ota.open=true;return}
+        guideReady=true
+        guide=null;searching=true;searchError=""
+        begin(byteArrayOf(65))
+    }
+    private fun locked(p:ByteArray){
+        if(!searching || ending)return
+        runCatching{
+            val lock=parseLock(p)
+            val c=Capture(app,lock.khz,profiles[lock.profile],lock.gate,show,lightState,lock)
+            capture=c;saved=c.name;view=CaptureView();overflow=0
+            guide=Guide(c.uri,c.name)
+            searching=false;mode=1;status="正在录制"
+        }.onFailure{
+            searchError="无法开始录制，请检查存储空间"
+            stop()
+        }
+    }
+    fun receiveStart(){
         if(!ready||pending||busy)return
         runCatching{
-            val tune=attempt?.let{guideTunes(show)[it]}
-            val hz=tune?.hz?:dialHz(lightFrequency)
-            val rxProfile=tune?.profile?:profile
-            val threshold=if(tune!=null)-92 else gate
-            val data=rxCommand(hz,rxProfile,threshold)
+            val hz=dialHz(lightFrequency)
+            val data=rxCommand(hz,profile,gate)
             if(hz !in 387000000L..464000000L)
                 require(runCatching{versionCodeOf(ota.running)}.getOrDefault(0)>=500){"请先升级至随 App 提供的固件 0.5.0 或更新版本"}
-            val c=Capture(app,(hz/1000).toInt(),profiles[rxProfile],threshold,show)
-            guide=attempt?.let{Guide(it,c.uri,c.name)}
-            overflow=0
+            val c=Capture(app,(hz/1000).toInt(),profiles[profile],gate,show)
+            guide=null;overflow=0
             capture=c;saved=c.name;view=CaptureView()
             begin(data)
         }.onFailure{fail("请检查频率和下载目录 · ${it.message}")}
@@ -372,6 +397,7 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
     internal fun receive(p:ByteArray){
         seen=elapsedRealtime()
         if(p.isEmpty())return
+        if(p[0]==76.toByte()){locked(p);return}
         if(p[0]==75.toByte() && ota.active){
             ota.ack(p)
             if(!ota.active)finish(ota.message) else pump()
@@ -409,11 +435,13 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
             if(state==0){
                 val e=p[3].toInt()
                 if(mode==-1 && !ending && e==0 && seen-requested<1200)return
-                finish(when(e){0->"已连接 · 待机";3->"心跳中断，已停止";6->"请松开 BOOT 后重试";else->"设备错误 $e · 已停止"})
+                if(searching && !ending)searchError=if(e==8)"没有收到足够强且能读出数据的信号" else "搜索已中止"
+                finish(when(e){8->"未读到数据";9->"请重新搜索";0->"已连接 · 待机";3->"心跳中断，已停止";6->"请松开 BOOT 后重试";else->"设备错误 $e · 已停止"})
             }else if(!ending){
+                if(searching && state==1){searchError="未收到频点信息，请重新搜索";stop();return}
                 if(state==2&&mode!=2)startAt=seen
                 mode=state
-                status=when(mode){1->"接收中";2->"发射中";else->"状态异常"}
+                status=when(mode){3->"正在扫频";4->"正在尝试解调";1->"接收中";2->"发射中";else->"状态异常"}
             }
         }else if(p[0]==80.toByte()||p[0]==68.toByte()){
             val c=capture?:return

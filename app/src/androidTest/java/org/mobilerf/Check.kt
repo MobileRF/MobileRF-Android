@@ -65,12 +65,11 @@ class Check:Instrumentation(){
             val f=File(targetContext.cacheDir,"redgreen.jsonl")
             targetContext.assets.open("redgreen.jsonl").use { f.writeBytes(it.readBytes()) }
             val recording=load(targetContext,Uri.fromFile(f))
-            val plan=guideTunes(recording.spec)
-            check(plan.first()==Tune(recording.spec.hz,recording.spec.profile))
-            check(plan.distinct()==plan && plan.size>=6)
-            check(evidence(0,0)==Evidence.EMPTY && evidence(5000,2)==Evidence.RAW)
-            check(evidence(5000,3)==Evidence.LIGHTS)
-            val guide=Guide(0,Uri.fromFile(f),f.name)
+            val locked=byteArrayOf(76,0x00,0x9f.toByte(),6,0,1,-92,-48)
+            check(parseLock(locked)==SignalLock(433920,1,-92,-48))
+            check(runCatching{parseLock(locked.copyOf(7))}.isFailure)
+            check(runCatching{parseLock(locked.clone().apply{this[5]=6})}.isFailure)
+            val guide=Guide(Uri.fromFile(f),f.name)
             check(!guide.expired(50_000) && !guide.expired(69_999))
             check(guide.expired(70_000) && guide.seconds==0)
             val marks=recording.frames
@@ -85,7 +84,7 @@ class Check:Instrumentation(){
             val sensor=Capture(targetContext,915000,"2-FSK",-95)
             try {
                 sensor.use {
-                    it.markLightOff(android.os.SystemClock.elapsedRealtime())
+                    it.observe(android.os.SystemClock.elapsedRealtime(),"light_off")
                     it.push(packet)
                     check(it.idle(android.os.SystemClock.elapsedRealtime()+300)!!.readings.first().contains("ThermoPro-TX7B"))
                 }
@@ -119,7 +118,40 @@ class Check:Instrumentation(){
             val decoder=Pulses(recording.spec){}
             decoder.block(constant,110000)
             val steady=decoder.view()
-            check(steady.hex==same && evidence(steady.edges,steady.frames)==Evidence.LIGHTS)
+            check(steady.hex==same && steady.frames==3)
+            val unknown=Capture(targetContext,433920,"OOK 9.6",-92,recording.spec,"on")
+            try{
+                unknown.use{
+                    it.push(constant)
+                    it.observe(android.os.SystemClock.elapsedRealtime(),"color","红")
+                    it.observe(android.os.SystemClock.elapsedRealtime(),"nearby","不同")
+                }
+                val text=targetContext.contentResolver.openInputStream(unknown.uri)!!.bufferedReader().use{it.readText()}
+                check(!JSONObject(text.lines().first()).has("protocol") && !text.contains("MobileRF-frame"))
+                val sample=load(targetContext,unknown.uri)
+                check(sample.rawOnly && sample.raw.frames==0 && sample.raw.edges==486L && sample.observations.size==2)
+                check(load(targetContext,unknown.uri,recording.spec).frames.size==3)
+            }finally{targetContext.contentResolver.delete(unknown.uri,null,null)}
+            // Simulate 20 s at 25 frames/s. Start seven bits into a frame.
+            // Every 80-bit payload differs. There are no inter-frame gaps.
+            val stream=Capture(targetContext,433920,"OOK 38.4",-92,recording.spec,"on",parseLock(locked))
+            try {
+                stream.use { c->
+                    val t=android.os.SystemClock.elapsedRealtime()
+                    repeat(2000){seq->
+                        val block=java.nio.ByteBuffer.allocate(84).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        block.put(80).putShort(seq.toShort()).put(-48)
+                        repeat(20){j->
+                            val k=7+20*seq+j
+                            val hi=if(((k/80) shr (k%16)) and 1==1)310 else 190
+                            block.putShort((32768+hi).toShort()).putShort((500-hi).toShort())
+                        }
+                        c.push(block.array(),t+10L*seq)
+                    }
+                }
+                val view=load(targetContext,stream.uri).raw
+                check(view.edges==80000L && view.frames==0 && view.gaps==0)
+            }finally{targetContext.contentResolver.delete(stream.uri,null,null)}
             val capture=Capture(targetContext,433920,"OOK 9.6",-92)
             try{
                 capture.use {

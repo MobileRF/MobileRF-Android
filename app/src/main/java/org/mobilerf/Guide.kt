@@ -14,13 +14,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-internal data class SignalLock(val khz:Int,val profile:Int,val gate:Int,val dbm:Int)
+internal data class SignalLock(val khz:Int,val profile:Int,val gate:Int,val dbm:Int,val attenuation:Int)
 internal fun parseLock(p:ByteArray):SignalLock {
-    require(p.size==8 && p[0]==76.toByte())
+    require(p.size==9 && p[0]==76.toByte())
     val khz=p.word(1) or (p.word(3) shl 16)
-    val lock=SignalLock(khz,p[5].toInt(),p[6].toInt(),p[7].toInt())
-    require(receiveBand(khz*1000L) && lock.profile in profiles.indices && lock.gate in -115..-82 &&
-        lock.dbm in -92..0)
+    val lock=SignalLock(khz,p[5].toInt(),p[6].toInt(),p[7].toInt(),p[8].toInt())
+    require(receiveBand(khz*1000L) && lock.profile in 1..3 && lock.gate in -92..-18 &&
+        lock.dbm in -92..0 && lock.attenuation in 0..18 step 6)
     return lock
 }
 
@@ -99,7 +99,7 @@ internal class Guide(val uri:Uri,val name:String){
                     scanning->"从最强的频点开始尝试接收。读到数据后会自动录制 20 秒，请保持页面打开。"
                     g==null && !r.guideReady->"只要现场控制的荧光棒亮着就能录，一直亮同一种颜色也可以。"
                     g==null && !r.ready->"给接收器通电，打开手机蓝牙，选择自己的设备。首次配对请核对数字并短按接收器上的 BOOT 键。"
-                    g==null && upgrade->"自动搜索需要 0.6.0 以上固件。打开固件升级，选择随 App 提供的固件。"
+                    g==null && upgrade->"自动搜索需要 0.6.1 或更新固件。打开固件升级，选择随 App 提供的固件。"
                     g==null->"请让天线保持无遮挡。收到数据后会自动录制 20 秒。"
                     g.failed->"请检查剩余空间和连接状态，再试一次。"
                     live->"可以点选你看到的颜色，颜色变了可以再点。一直亮着也能录，不回答也会保存。"

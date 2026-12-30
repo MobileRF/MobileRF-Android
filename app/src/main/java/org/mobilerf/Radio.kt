@@ -106,7 +106,7 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
     var guided by mutableStateOf(true)
     var searching by mutableStateOf(false)
     var searchError by mutableStateOf("")
-    val scanSupported get()=runCatching{versionCodeOf(ota.running)>=600}.getOrDefault(false)
+    val scanSupported get()=runCatching{versionCodeOf(ota.running)>=601}.getOrDefault(false)
     var lightState="unsure"
     var guideReady by mutableStateOf(false)
     var waitLights by mutableStateOf(false)
@@ -346,7 +346,7 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
         if(!scanSupported){ota.open=true;return}
         guideReady=true
         guide=null;searching=true;searchError=""
-        begin(byteArrayOf(65))
+        begin(byteArrayOf(65,1))
     }
     private fun locked(p:ByteArray){
         if(!searching || ending)return
@@ -397,6 +397,17 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
     internal fun receive(p:ByteArray){
         seen=elapsedRealtime()
         if(p.isEmpty())return
+        if(p[0]==74.toByte() && p.size==3 && guide!=null && p[1].toInt() in 0..18 step 6){
+            val c=capture?:return
+            val at=seen
+            worker.execute{
+                runCatching{c.attenuation(at,p[1].toInt(),p[2].toInt())}.onFailure{
+                    c.writeFailed=true
+                    main.post{if(capture===c)disconnect("保存失败")}
+                }
+            }
+            return
+        }
         if(p[0]==76.toByte()){locked(p);return}
         if(p[0]==75.toByte() && ota.active){
             ota.ack(p)

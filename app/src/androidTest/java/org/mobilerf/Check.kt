@@ -65,8 +65,10 @@ class Check:Instrumentation(){
             val f=File(targetContext.cacheDir,"redgreen.jsonl")
             targetContext.assets.open("redgreen.jsonl").use { f.writeBytes(it.readBytes()) }
             val recording=load(targetContext,Uri.fromFile(f))
-            val locked=byteArrayOf(76,0x00,0x9f.toByte(),6,0,1,-92,-48)
-            check(parseLock(locked)==SignalLock(433920,1,-92,-48))
+            val locked=byteArrayOf(76,0x00,0x9f.toByte(),6,0,1,-38,-20,18)
+            check(parseLock(locked)==SignalLock(433920,1,-38,-20,18))
+            check(runCatching{parseLock(locked.clone().apply{this[5]=0})}.isFailure)
+            check(runCatching{parseLock(locked.clone().apply{this[8]=5})}.isFailure)
             check(runCatching{parseLock(locked.copyOf(7))}.isFailure)
             check(runCatching{parseLock(locked.clone().apply{this[5]=6})}.isFailure)
             val guide=Guide(Uri.fromFile(f),f.name)
@@ -134,11 +136,12 @@ class Check:Instrumentation(){
             }finally{targetContext.contentResolver.delete(unknown.uri,null,null)}
             // Simulate 20 s at 25 frames/s. Start seven bits into a frame.
             // Every 80-bit payload differs. There are no inter-frame gaps.
-            val stream=Capture(targetContext,433920,"OOK 38.4",-92,recording.spec,"on",parseLock(locked))
+            val stream=Capture(targetContext,433920,"OOK 38.4",-38,recording.spec,"on",parseLock(locked))
             try {
                 stream.use { c->
                     val t=android.os.SystemClock.elapsedRealtime()
                     repeat(2000){seq->
+                        if(seq==1000)c.attenuation(t+10000,6,-67)
                         val block=java.nio.ByteBuffer.allocate(84).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                         block.put(80).putShort(seq.toShort()).put(-48)
                         repeat(20){j->
@@ -148,6 +151,10 @@ class Check:Instrumentation(){
                         }
                         c.push(block.array(),t+10L*seq)
                     }
+                }
+                targetContext.contentResolver.openInputStream(stream.uri)!!.bufferedReader().use { reader->
+                    check(JSONObject(reader.readLine()).getInt("attenuation_db")==18)
+                    check(reader.lineSequence().any{it.contains("MobileRF-gain") && JSONObject(it).getInt("attenuation_db")==6})
                 }
                 val view=load(targetContext,stream.uri).raw
                 check(view.edges==80000L && view.frames==0 && view.gaps==0)

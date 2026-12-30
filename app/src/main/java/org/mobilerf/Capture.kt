@@ -92,12 +92,16 @@ internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show
             .put("profile",profile).put("gate_dbm",gate).put("lost_edges",0)
         if(lightState==null)header.put("protocol",spec.doc)
         else header.put("capture","unknown_lightstick").put("light_state",lightState)
-        if(lock!=null)header.put("scan_dbm",lock.dbm)
+        if(lock!=null)header.put("scan_dbm",lock.dbm).put("attenuation_db",lock.attenuation)
+            .put("gate_scope","acquisition")
         writer.appendLine(header.toString())
         writer.flush()
     }
     var writeFailed=false
     private var dropped=0L
+    fun attenuation(now:Long,db:Int,previousRssi:Int){
+        writer.appendLine("""{"model":"MobileRF-gain","t_ms":${now-start},"attenuation_db":$db,"before_dbm":$previousRssi}""")
+    }
     fun observe(now:Long,event:String,value:String=""){
         val o=JSONObject().put("model","MobileRF-observation").put("event",event).put("t_ms",now-start)
         if(value.isNotEmpty())o.put("value",value)

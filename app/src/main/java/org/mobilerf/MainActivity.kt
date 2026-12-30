@@ -74,11 +74,18 @@ class MainActivity:ComponentActivity(){
                 }
             }
             if(r.busy && r.mode==2)Text("可在手机停止，也可短按 BOOT 急停。",color=MaterialTheme.colorScheme.primary)
-            if(page<2)Text("${r.show.name}  ·  ${r.show.groups} 区  ·  ${r.show.modulation} / ${r.show.kind}",
+            if(page==1 || (page==0 && !r.guided))Text("${r.show.name}  ·  ${r.show.groups} 区  ·  ${r.show.modulation} / ${r.show.kind}",
                 Modifier.clickable(enabled=!r.busy){page=3},style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
             Box(Modifier.weight(1f).fillMaxWidth()){
                 when(page){
-                    0->Receiver(r)
+                    0->Column {
+                        if(!r.busy)Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                            FilterChip(r.guided,{r.guided=true},{Text("荧光棒向导")})
+                            FilterChip(!r.guided,{r.guided=false},{Text("手动接收")})
+                        }
+                        if(r.guided)GuidePanel(r){if(r.connecting)r.showing=true else request.launch(permissions)}
+                        else Receiver(r)
+                    }
                     1->key(r.show){StageDesk(r,r.out)}
                     2->Library(r){page=3}
                     else->Protocols(r){page=1}
@@ -266,7 +273,9 @@ class MainActivity:ComponentActivity(){
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         TextButton({r.file=null},enabled=!r.busy){Text("返回档案")}
         Text(file.config+" · ${marks.size} 帧"+if(marks.isNotEmpty())" · ${marks.last().us/1000000.0} 秒" else "")
+        if(file.lightOff.isNotEmpty())Text("手动标记熄灯 · "+file.lightOff.joinToString("、",limit=12){"${it/1000.0} 秒"})
         if(file.raw.edges>0)Readings(file.raw)
+        else if(marks.isEmpty())Text("这段录制没有收到信号。")
         if(marks.isNotEmpty()){
             Lamps(spec,if(r.busy)r.replayHex else display)
             if(!r.busy){
@@ -282,7 +291,7 @@ class MainActivity:ComponentActivity(){
                 Button({confirm=true},Modifier.fillMaxWidth(),enabled=r.ready&&clip.isNotEmpty()){Text("射频回放 · ${clip.size} 帧")}
                 TxSettings(r,tune,file.frequency){tune=it}
             }
-        }else Text("没有通过校验的灯控帧。")
+        }else if(file.raw.edges>0)Text("没有通过校验的灯控帧。")
         if(file.raw.edges>0){
             if(!r.busy){
                 OutlinedButton(reanalyze,enabled=!r.reading){Text(if(r.reading)"重新解码中…" else "用「${r.show.name}」重新解码")}

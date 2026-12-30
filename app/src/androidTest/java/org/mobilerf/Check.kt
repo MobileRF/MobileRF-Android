@@ -65,6 +65,14 @@ class Check:Instrumentation(){
             val f=File(targetContext.cacheDir,"redgreen.jsonl")
             targetContext.assets.open("redgreen.jsonl").use { f.writeBytes(it.readBytes()) }
             val recording=load(targetContext,Uri.fromFile(f))
+            val plan=guideTunes(recording.spec)
+            check(plan.first()==Tune(recording.spec.hz,recording.spec.profile))
+            check(plan.distinct()==plan && plan.size>=6)
+            check(evidence(0,0)==Evidence.EMPTY && evidence(5000,2)==Evidence.RAW)
+            check(evidence(5000,3)==Evidence.LIGHTS)
+            val guide=Guide(0,Uri.fromFile(f),f.name)
+            check(!guide.expired(50_000) && !guide.expired(69_999))
+            check(guide.expired(70_000) && guide.seconds==0)
             val marks=recording.frames
             check(expand(byteArrayOf(68,3,0,-75,10,-1,0,-116,-128)).contentEquals(byteArrayOf(80,3,0,-75,10,0,127,-128,-116,-128)))
             check(marks.size==286)
@@ -77,10 +85,15 @@ class Check:Instrumentation(){
             val sensor=Capture(targetContext,915000,"2-FSK",-95)
             try {
                 sensor.use {
+                    it.markLightOff(android.os.SystemClock.elapsedRealtime())
                     it.push(packet)
                     check(it.idle(android.os.SystemClock.elapsedRealtime()+300)!!.readings.first().contains("ThermoPro-TX7B"))
                 }
+                val text=targetContext.contentResolver.openInputStream(sensor.uri)!!.bufferedReader().use{it.readText()}
+                val observation=JSONObject(text.lines()[1])
+                check(observation.getString("event")=="light_off" && observation.getLong("t_ms")>=0)
                 val stored=load(targetContext,sensor.uri)
+                check(stored.lightOff==listOf(observation.getLong("t_ms")))
                 check(stored.raw.readings==sensor.decoder.view().readings && stored.frequency==915000000L)
                 check(load(targetContext,sensor.uri,recording.spec).raw.readings==stored.raw.readings)
             }finally{targetContext.contentResolver.delete(sensor.uri,null,null)}
@@ -93,6 +106,20 @@ class Check:Instrumentation(){
                 b.putString("online","PASS ${image.version} ${image.bytes.size} ${image.digest.hex()}")
             }
             check(recording.spec.encode(List(4){0xff0000})==marks.last().hex)
+            // A steady red light sends the very same valid frame repeatedly.
+            val same=marks.last().hex
+            val words=List(3){
+                (0..80).flatMap{j->
+                    val one=j==80 || same[j/4].digitToInt(16) and (8 shr (j%4))!=0
+                    val hi=if(one)280 else 140
+                    listOf(32768+hi,if(j==80)890 else 421-hi)
+                }
+            }.flatten()
+            val constant=byteArrayOf(80,0,0,-65)+words.flatMap{listOf(it.toByte(),(it shr 8).toByte())}.toByteArray()
+            val decoder=Pulses(recording.spec){}
+            decoder.block(constant,110000)
+            val steady=decoder.view()
+            check(steady.hex==same && evidence(steady.edges,steady.frames)==Evidence.LIGHTS)
             val capture=Capture(targetContext,433920,"OOK 9.6",-92)
             try{
                 capture.use {

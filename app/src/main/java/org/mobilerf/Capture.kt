@@ -91,7 +91,12 @@ internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show
         writer.appendLine("""{"model":"MobileRF-v2","protocol":${spec.doc},"khz":$khz,"profile":"$profile","gate_dbm":$gate,"lost_edges":0}""")
         writer.flush()
     }
+    var writeFailed=false
     private var dropped=0L
+    fun markLightOff(now:Long){
+        writer.appendLine("""{"model":"MobileRF-observation","event":"light_off","t_ms":${now-start}}""")
+        writer.flush()
+    }
     fun noteLoss(count:Long){
         if(count<=dropped)return
         dropped=count
@@ -117,9 +122,10 @@ internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show
 }
 
 internal data class Window(val at:Long,val view:CaptureView)
-internal data class Recording(val frames:List<Mark>,val raw:CaptureView,val config:String,val windows:List<Window>,val loss:Long?,val spec:Show,val frequency:Long)
+internal data class Recording(val frames:List<Mark>,val raw:CaptureView,val config:String,val windows:List<Window>,val loss:Long?,val spec:Show,val frequency:Long,val lightOff:List<Long>)
 internal fun load(ctx:Context,uri:Uri?,override:Show?=null):Recording {
     val windows=ArrayList<Window>()
+    val lightOff=ArrayList<Long>()
     var loss:Long?=null
     var step=300L
     var last=-step
@@ -143,6 +149,10 @@ internal fun load(ctx:Context,uri:Uri?,override:Show?=null):Recording {
                 require(receiveBand(frequency)){"录制频率超出接收范围"}
                 config="${spec.name} · ${o.getInt("khz")} kHz · ${o.getString("profile")}"
                 raw=Pulses(spec,o.getString("profile")){if(override!=null && marks.size<500000)marks.add(it)}
+            }
+            if(o.optString("model")=="MobileRF-observation" && o.optString("event")=="light_off" && lightOff.size<1000){
+                val ms=o.optLong("t_ms",-1)
+                if(ms in 0L..604800000L)lightOff.add(ms)
             }
             if(o.has("lost_edges"))loss=o.getLong("lost_edges")
             if(o.has("p") && o.has("t_ms")){
@@ -170,7 +180,7 @@ internal fun load(ctx:Context,uri:Uri?,override:Show?=null):Recording {
         }
     }
     raw.flush()
-    return Recording(marks,raw.view(),config,windows,loss,spec,frequency)
+    return Recording(marks,raw.view(),config,windows,loss,spec,frequency,lightOff)
 }
 
 // Compact on the air, fixed-width little endian in archives.

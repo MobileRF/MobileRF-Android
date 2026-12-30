@@ -97,11 +97,16 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
     var draft by mutableStateOf<String?>(null)
     fun use(id:String,mask:Int=0){
         if(busy)return
+        guide=null;guideReady=false;waitLights=false
         book.use(id)
         lightFrequency=dialText(show.hz);profile=show.profile
         file=null;sourceUri=null;view=CaptureView();saved=""
         selectedZones=mask
     }
+    var guided by mutableStateOf(true)
+    var guideReady by mutableStateOf(false)
+    var waitLights by mutableStateOf(false)
+    var guide by mutableStateOf<Guide?>(null)
     var lightFrequency by mutableStateOf(dialText(show.hz))
     var gain by mutableIntStateOf(txPowers.first())
     val expandedPower get()=extendedPower(ota.running)
@@ -127,7 +132,8 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
     private var channel:BluetoothGattCharacteristic?=null
     private var capture:Capture?=null
     private var pending=false
-    private var ending=false
+    var ending by mutableStateOf(false)
+        private set
     private var sent=0L
     private var seen=0L
     private var sentHex=""
@@ -154,9 +160,21 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
         finish(reason)
     }
     private fun finish(s:String){
+        val session=guide
+        val dropped=overflow>0
         capture?.let{c->worker.execute{
             val error=runCatching{c.close()}.exceptionOrNull()
-            main.post{if(capture==null)view=c.decoder.view();archiveRevision++;if(error!=null)fail("文件写入失败")}
+            val snapshot=c.decoder.view()
+            main.post{
+                if(capture==null)view=snapshot
+                archiveRevision++
+                if(error!=null)fail("文件写入失败")
+                if(session!=null && session.uri==c.uri){
+                    session.lost=dropped
+                    session.failed=error!=null || c.writeFailed
+                    if(!session.failed)session.result=snapshot
+                }
+            }
         }}
         capture=null
         busy=false;ending=false;mode=0;out.playing=false;replay=null
@@ -301,14 +319,32 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
         ending=true;status="正在停止…";requested=elapsedRealtime()
         if(!pending)sendStop()
     }
-    fun receiveStart(){
+    fun markLightOff(){
+        val c=capture?:return
+        val session=guide?:return
+        if(mode!=1 || ending)return
+        val now=elapsedRealtime()
+        session.marks++
+        worker.execute{
+            runCatching{c.markLightOff(now)}.onFailure{
+                c.writeFailed=true
+                main.post{if(capture===c)disconnect("保存失败")}
+            }
+        }
+    }
+    fun receiveStart(attempt:Int?=null){
         if(!ready||pending||busy)return
         runCatching{
-            val hz=dialHz(lightFrequency)
-            val data=rxCommand(hz,profile,gate)
+            val tune=attempt?.let{guideTunes(show)[it]}
+            val hz=tune?.hz?:dialHz(lightFrequency)
+            val rxProfile=tune?.profile?:profile
+            val threshold=if(tune!=null)-92 else gate
+            val data=rxCommand(hz,rxProfile,threshold)
             if(hz !in 387000000L..464000000L)
                 require(runCatching{versionCodeOf(ota.running)}.getOrDefault(0)>=500){"请先升级至随 App 提供的固件 0.5.0 或更新版本"}
-            val c=Capture(app,(hz/1000).toInt(),profiles[profile],gate,show)
+            val c=Capture(app,(hz/1000).toInt(),profiles[rxProfile],threshold,show)
+            guide=attempt?.let{Guide(it,c.uri,c.name)}
+            overflow=0
             capture=c;saved=c.name;view=CaptureView()
             begin(data)
         }.onFailure{fail("请检查频率和下载目录 · ${it.message}")}
@@ -362,7 +398,7 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
             dbm=p[2].toInt()
             val count=ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN).getInt(5).toLong() and 0xffffffffL
             if(count>overflow)capture?.let{c->worker.execute{
-                runCatching{c.noteLoss(count)}.onFailure{main.post{if(capture===c)disconnect("存储错误")}}
+                runCatching{c.noteLoss(count)}.onFailure{c.writeFailed=true;main.post{if(capture===c)disconnect("存储错误")}}
             }}
             val now=seen
             capture?.let{c->worker.execute{
@@ -386,7 +422,7 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
             backlog.incrementAndGet()
             worker.execute{
                 try {c.push(expand(p),received)?.let{v->main.post{if(capture===c)view=v}}}
-                catch(e:Exception){main.post{if(capture===c)disconnect("保存失败 · ${e.message}")}}
+                catch(e:Exception){c.writeFailed=true;main.post{if(capture===c)disconnect("保存失败 · ${e.message}")}}
                 finally{backlog.decrementAndGet()}
             }
         }
@@ -406,6 +442,7 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
         if(now-seen>4500 || pending && now-sent>3500 || (ending || mode==-1) && now-requested>3500){
             disconnect("设备响应超时");return
         }
+        if(mode==1 && capture!=null && !ending && guide?.expired(now)==true)stop()
         if(ending||pending||mode!=2)return
         val marks=replay
         val hex=if(marks==null){

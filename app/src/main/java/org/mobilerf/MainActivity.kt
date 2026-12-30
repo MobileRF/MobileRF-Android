@@ -142,13 +142,22 @@ class MainActivity:ComponentActivity(){
     }
 }
 
+@Composable private fun Readings(v:CaptureView){
+    Text("rtl_433 · 最近识别结果",fontWeight=FontWeight.Bold)
+    if(v.readings.isEmpty())Text("暂未识别到设备，请检查频率和解调方式。")
+    v.readings.forEach { reading->
+        Card(Modifier.fillMaxWidth()){Text(reading,Modifier.padding(12.dp))}
+    }
+}
+
 @Composable private fun Receiver(r:Radio){
     Column(Modifier.verticalScroll(rememberScrollState()).fillMaxWidth().padding(bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         if(!r.busy){
-            Text("CC1101  ·  387–464 MHz",fontWeight=FontWeight.Bold)
+            Text("接收 · 300–348 / 387–464 / 779–928 MHz",fontWeight=FontWeight.Bold)
+            Text("扩展频段需固件 0.5.0，433 MHz 天线在其他频段可能收不到信号。",style=MaterialTheme.typography.bodySmall)
             Frequency(r)
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                for(f in listOf("433.92","433.42","434.04","390","418","450"))
+                for(f in listOf("433.92","315","345","868.3","915","433.42","434.04","390","418","450"))
                     FilterChip(r.lightFrequency==f,{r.lightFrequency=f},{Text(f)})
             }
             Text("解调方式 · kb/s")
@@ -168,6 +177,7 @@ class MainActivity:ComponentActivity(){
         }
         if(r.saved.isNotBlank()){
             Text(r.saved,style=MaterialTheme.typography.labelMedium)
+            Readings(r.view)
             Lamps(r.show,r.view.hex)
             Trace(r.view)
         }
@@ -256,6 +266,7 @@ class MainActivity:ComponentActivity(){
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         TextButton({r.file=null},enabled=!r.busy){Text("返回档案")}
         Text(file.config+" · ${marks.size} 帧"+if(marks.isNotEmpty())" · ${marks.last().us/1000000.0} 秒" else "")
+        if(file.raw.edges>0)Readings(file.raw)
         if(marks.isNotEmpty()){
             Lamps(spec,if(r.busy)r.replayHex else display)
             if(!r.busy){
@@ -271,7 +282,7 @@ class MainActivity:ComponentActivity(){
                 Button({confirm=true},Modifier.fillMaxWidth(),enabled=r.ready&&clip.isNotEmpty()){Text("射频回放 · ${clip.size} 帧")}
                 TxSettings(r,tune,file.frequency){tune=it}
             }
-        }else Text("没有通过校验的帧。")
+        }else Text("没有通过校验的灯控帧。")
         if(file.raw.edges>0){
             if(!r.busy){
                 OutlinedButton(reanalyze,enabled=!r.reading){Text(if(r.reading)"重新解码中…" else "用「${r.show.name}」重新解码")}

@@ -14,9 +14,11 @@ internal fun ByteArray.hex()=joinToString(""){(it.toInt() and 255).toString(16).
 internal fun String.bytes()=chunked(2).map{it.toInt(16).toByte()}.toByteArray()
 internal data class Mark(val us:Long,val hex:String)
 internal data class CaptureView(val edges:Long=0,val frames:Int=0,val gaps:Int=0,val hex:String="",
-    val candidate:String="",val wave:List<Int> = emptyList(),val dbm:Int=-127)
+    val candidate:String="",val wave:List<Int> = emptyList(),val dbm:Int=-127,val readings:List<String> = emptyList())
 
-internal class Pulses(val spec:Show,val frame:(Mark)->Unit) {
+internal class Pulses(val spec:Show,profile:String="",val frame:(Mark)->Unit) {
+    private val sensors=Sensors(profile)
+    fun flush(){sensors.accept()}
     private var last=-1
     private var time=0L
     private val reader=PulseDecoder(spec){m->hex=m.hex;frames++;frame(m)}
@@ -30,13 +32,14 @@ internal class Pulses(val spec:Show,val frame:(Mark)->Unit) {
     private var dbm=-127
 
 
-    fun view()=CaptureView(edges,frames,gaps,hex,hint,trace.toList(),dbm)
-    fun discontinuity() {last=-1;reader.reset();train.clear();gaps++}
+    fun view()=CaptureView(edges,frames,gaps,hex,hint,trace.toList(),dbm,sensors.readings)
+    fun discontinuity() {flush();last=-1;reader.reset();train.clear();gaps++}
     fun block(p:ByteArray,at:Long) {
-        require(p.size>=6 && p.size%2==0 && p[0]==80.toByte())
+        require(p.size in 6..65536 && p.size%2==0 && p[0]==80.toByte())
         val seq=p.word(1)
         if(last!=-1 && seq!=((last+1) and 65535)) discontinuity()
         if(last<0)time=maxOf(time,at-(4 until p.size step 2).sumOf {p.word(it) and 32767})
+        sensors.accept(p)
         last=seq
         dbm=p[3].toInt()
         for(i in 4 until p.size step 2){
@@ -80,7 +83,7 @@ internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show
     private val writer=checkNotNull(resolver.openOutputStream(uri,"w")).bufferedWriter()
     private val start=elapsedRealtime()
     private var last=0L
-    val decoder=Pulses(spec){m->
+    val decoder=Pulses(spec,profile){m->
         writer.appendLine("""{"model":"MobileRF-frame","hex":"${m.hex}","stop_bit":${if(spec.stop)1 else 0},"start_us":${m.us},"last_us":${m.us},"frames":1}""")
         writer.flush()
     }
@@ -95,6 +98,7 @@ internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show
         writer.appendLine("""{"lost_edges":$count}""")
     }
     fun push(p:ByteArray,received:Long=elapsedRealtime()):CaptureView? {
+        receivedAt=received
         val at=received-start
         writer.appendLine("""{"t_ms":$at,"p":"${Base64.encodeToString(p,Base64.NO_WRAP)}"}""")
         decoder.block(p,at*1000)
@@ -102,7 +106,14 @@ internal class Capture(ctx:Context,khz:Int,profile:String,gate:Int,val spec:Show
         last=at;writer.flush()
         return decoder.view()
     }
-    override fun close()=writer.close()
+    private var receivedAt=0L
+    fun idle(now:Long):CaptureView? {
+        if(receivedAt==0L || now-receivedAt<250)return null
+        receivedAt=0
+        decoder.flush()
+        return decoder.view()
+    }
+    override fun close(){writer.close();decoder.flush()}
 }
 
 internal data class Window(val at:Long,val view:CaptureView)
@@ -128,9 +139,10 @@ internal fun load(ctx:Context,uri:Uri?,override:Show?=null):Recording {
             if(o.optString("model") in listOf("MobileRF-v1","MobileRF-v2")){
                 require(marks.isEmpty() && windows.isEmpty())
                 spec=override?:if(o.has("protocol"))Show(o.getJSONObject("protocol").toString()) else legacy
-                frequency=o.getLong("khz")*1000
+                frequency=Math.multiplyExact(o.getLong("khz"),1000L)
+                require(receiveBand(frequency)){"录制频率超出接收范围"}
                 config="${spec.name} · ${o.getInt("khz")} kHz · ${o.getString("profile")}"
-                raw=Pulses(spec){if(override!=null && marks.size<500000)marks.add(it)}
+                raw=Pulses(spec,o.getString("profile")){if(override!=null && marks.size<500000)marks.add(it)}
             }
             if(o.has("lost_edges"))loss=o.getLong("lost_edges")
             if(o.has("p") && o.has("t_ms")){
@@ -157,6 +169,7 @@ internal fun load(ctx:Context,uri:Uri?,override:Show?=null):Recording {
             prev=b
         }
     }
+    raw.flush()
     return Recording(marks,raw.view(),config,windows,loss,spec,frequency)
 }
 

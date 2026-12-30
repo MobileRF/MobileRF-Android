@@ -25,8 +25,13 @@ internal val permissions=if(Build.VERSION.SDK_INT>=31) arrayOf(Manifest.permissi
 private val svc=UUID.fromString("0f13a000-5eee-483c-bf29-73436b9ac29d")
 private val chr=UUID.fromString("0f13a001-5eee-483c-bf29-73436b9ac29d")
 private val cccd=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+internal fun receiveBand(hz:Long)=hz%1000L==0L &&
+        (hz in 300000000L..348000000L || hz in 387000000L..464000000L || hz in 779000000L..928000000L)
+
 internal fun rxCommand(hz:Long,profile:Int,gate:Int):ByteArray {
-    require(hz in 387000000L..464000000L && profile in 0..3)
+    require(receiveBand(hz) && profile in 0..3){
+        "接收范围 300–348、387–464、779–928 MHz，步进 1 kHz"
+    }
     return ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
         .put(82).putInt((hz/1000).toInt()).put(profile.toByte()).put(gate.toByte()).array()
 }
@@ -301,6 +306,8 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
         runCatching{
             val hz=dialHz(lightFrequency)
             val data=rxCommand(hz,profile,gate)
+            if(hz !in 387000000L..464000000L)
+                require(runCatching{versionCodeOf(ota.running)}.getOrDefault(0)>=500){"请先升级至随 App 提供的固件 0.5.0 或更新版本"}
             val c=Capture(app,(hz/1000).toInt(),profiles[profile],gate,show)
             capture=c;saved=c.name;view=CaptureView()
             begin(data)
@@ -356,6 +363,10 @@ internal class Radio(val app:Application):AndroidViewModel(app) {
             val count=ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN).getInt(5).toLong() and 0xffffffffL
             if(count>overflow)capture?.let{c->worker.execute{
                 runCatching{c.noteLoss(count)}.onFailure{main.post{if(capture===c)disconnect("存储错误")}}
+            }}
+            val now=seen
+            capture?.let{c->worker.execute{
+                c.idle(now)?.let{v->main.post{if(capture===c)view=v}}
             }}
             overflow=count
             if(!busy)return

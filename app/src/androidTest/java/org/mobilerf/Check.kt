@@ -69,6 +69,21 @@ class Check:Instrumentation(){
             check(expand(byteArrayOf(68,3,0,-75,10,-1,0,-116,-128)).contentEquals(byteArrayOf(80,3,0,-75,10,0,127,-128,-116,-128)))
             check(marks.size==286)
             check(rxCommand(433920000,0,-92).hex()=="52009F060000A4")
+            for(k in listOf(300000,348000,387000,464000,779000,928000))rxCommand(k*1000L,2,-95)
+            for(k in listOf(299999,348001,386999,464001,778999,928001))
+                check(runCatching{rxCommand(k*1000L,2,-95)}.isFailure)
+            // ThermoPro TX-7B, PCM, 108 us per bit. Last low is omitted as on GDO2.
+            val packet=android.util.Base64.decode("UAAAsGyAbABsgGwAbIBsAGyAbABsgGwAbIBsAGyAbABsgGwAbIBsAGyAbABsgGwAbIBsAGyAbABsgGwAbIBsAGyAbADYgGwAbIDYAGyA2ABsgGwAbIBsAGyAbABsgNgAbIBsANiAbABEgWwAbIBsAGyA2ABEgWwAbIB8BWyAbABsgNgAbIDYANiA9AJsgGwAsIFsAGyAbABsgGwAbIDYAGyAbABsgGwAbIBsANiAbABsgGwAbIBsAGyAbABsgBwCsIFsAGyA2ABsgGwA2IBsAGyA2ABsgGwA2IBsAGyA2ABsgGwA2IBsAGyA2ABsgGwA2IBsAGyA2ABsgA==",0)
+            val sensor=Capture(targetContext,915000,"2-FSK",-95)
+            try {
+                sensor.use {
+                    it.push(packet)
+                    check(it.idle(android.os.SystemClock.elapsedRealtime()+300)!!.readings.first().contains("ThermoPro-TX7B"))
+                }
+                val stored=load(targetContext,sensor.uri)
+                check(stored.raw.readings==sensor.decoder.view().readings && stored.frequency==915000000L)
+                check(load(targetContext,sensor.uri,recording.spec).raw.readings==stored.raw.readings)
+            }finally{targetContext.contentResolver.delete(sensor.uri,null,null)}
             verifyProtocols(recording.spec,marks)
             verifyUpgrade(targetContext)
             if(online){
